@@ -12,6 +12,9 @@ from langchain_core.tools import tool
 from app.config import settings
 
 EXCERPT_CHARS = 300
+# Every tool result goes back into the LLM's context. Free LLM tiers have small per-minute
+# token budgets (Groq: 8k TPM), so each result is capped at roughly 1k tokens.
+MAX_TOOL_OUTPUT_CHARS = 4000
 _collection: Any = None
 
 _STARTS_WITH_SELECT = re.compile(r"^\s*select\b", re.IGNORECASE)
@@ -72,7 +75,20 @@ def sql_query(query: str) -> str:
             rows = conn.execute(f"SELECT * FROM ({body}) LIMIT {settings.sql_row_limit}").fetchall()
     except sqlite3.Error as exc:
         return json.dumps({"error": str(exc)})
-    return json.dumps([_shorten_strings(dict(r)) for r in rows], default=str)
+    return _capped_json([_shorten_strings(dict(r)) for r in rows])
+
+
+def _capped_json(items: list[dict[str, Any]]) -> str:
+    """Serialize as many items as fit in MAX_TOOL_OUTPUT_CHARS and say when some were dropped."""
+    kept: list[dict[str, Any]] = []
+    size = 2
+    for item in items:
+        size += len(json.dumps(item, default=str)) + 2
+        if size > MAX_TOOL_OUTPUT_CHARS and kept:
+            note = {"note": f"Output truncated: showing {len(kept)} of {len(items)} rows. Use aggregation or narrower columns instead of SELECT *."}
+            return json.dumps(kept + [note], default=str)
+        kept.append(item)
+    return json.dumps(kept, default=str)
 
 
 def _get_collection() -> Any:
@@ -98,11 +114,11 @@ def search_reports(query: str, k: int = 5) -> str:
         {
             "ntsb_no": meta.get("ntsb_no"),
             "event_date": meta.get("event_date"),
-            "excerpt": doc[:EXCERPT_CHARS * 2],
+            "excerpt": doc[: EXCERPT_CHARS * 2],
         }
         for doc, meta in zip(result["documents"][0], result["metadatas"][0])
     ]
-    return json.dumps(hits)
+    return _capped_json(hits)
 
 
 TOOLS = [sql_query, search_reports]

@@ -31,3 +31,17 @@ def test_get_accident(tmp_path, monkeypatch):
     assert ok.status_code == 200
     assert ok.json()["damage"] == "Substantial"
     assert client.get("/accidents/XXX00XX000").status_code == 404
+
+
+def test_step_limit_returns_polite_answer_instead_of_error():
+    from langgraph.errors import GraphRecursionError
+
+    from app.agent import NO_CONCLUSION, ask
+
+    class LoopingAgent:
+        def invoke(self, *args, **kwargs):
+            raise GraphRecursionError("Recursion limit reached")
+
+    resp = ask(LoopingAgent(), "Which manufacturer had the most accidents?")
+    assert resp.answer == NO_CONCLUSION
+    assert resp.cited_ntsb_numbers == []

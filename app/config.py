@@ -26,6 +26,11 @@ class Settings(BaseSettings):
 
     # Guardrails
     sql_row_limit: int = 50
+    # /ask limits that protect the shared LLM quota (Groq free tier: 8k tokens/minute,
+    # and one question uses roughly 2-7k tokens).
+    ask_max_per_minute: int = 3
+    ask_max_concurrent: int = 1
+    ask_queue_timeout_s: float = 90.0
 
 
 settings = Settings()

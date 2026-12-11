@@ -5,6 +5,7 @@ from typing import Any
 
 from langchain_openai import ChatOpenAI
 from langchain.agents import create_agent
+from langgraph.errors import GraphRecursionError
 
 from app.config import settings
 from app.models import AskResponse, ToolStep
@@ -15,6 +16,12 @@ SYSTEM_PROMPT = """You are an aviation safety research assistant working from NT
 Rules:
 - Answer only from tool results. If the tools find nothing relevant, say so. Do not invent accidents or figures.
 - Use sql_query for counts, filters and grouping. Use search_reports for what happened and why.
+- Make at most 4 tool calls. If they don't answer the question, stop searching and say plainly what
+  the data does and does not contain. "The data has no such cases" is a valid, useful answer.
+- There is no aircraft make, model or manufacturer column. If you answer an aircraft-type question
+  by matching names in narratives (for example narrative LIKE '%Cessna%'), say clearly that the
+  figures are counts of narrative mentions, not an official manufacturer field, and that they can
+  over- or under-count.
 - Cite every accident you rely on by its NTSB number in square brackets, for example [ERA20LA123].
   Square brackets are only for NTSB numbers: never put tool names (such as sql_query) or other
   labels in brackets, and don't mention tool names in the answer. Counts and other aggregate
@@ -46,6 +53,7 @@ def build_agent() -> Any:
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         temperature=0,
+        max_retries=5,  # rides out short rate-limit waits ("try again in 3s") on free tiers
     )
     return create_agent(llm, TOOLS, system_prompt=SYSTEM_PROMPT)
 
@@ -59,11 +67,22 @@ def _text_of(message: Any) -> str:
     )
 
 
+RECURSION_LIMIT = 12  # graph steps; about 5 tool calls
+NO_CONCLUSION = (
+    "I couldn't reach a conclusive answer from the NTSB data within the allowed number of steps. "
+    "The data may not cover this (it spans 2008-2020, is mostly general aviation, and has no "
+    "aircraft make/model column). Try a narrower question."
+)
+
+
 def ask(agent: Any, question: str) -> AskResponse:
-    result = agent.invoke(
-        {"messages": [("user", question)]},
-        config={"recursion_limit": 12},
-    )
+    try:
+        result = agent.invoke(
+            {"messages": [("user", question)]},
+            config={"recursion_limit": RECURSION_LIMIT},
+        )
+    except GraphRecursionError:
+        return AskResponse(answer=NO_CONCLUSION, cited_ntsb_numbers=[])
     answer = clean_answer(_text_of(result["messages"][-1]))
     cited = sorted(set(NTSB_NUMBER.findall(answer)))
     return AskResponse(answer=answer, cited_ntsb_numbers=cited, steps=_tool_steps(result["messages"]))

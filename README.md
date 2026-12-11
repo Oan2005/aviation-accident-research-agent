@@ -12,7 +12,7 @@ investigators' reports), or both. Its answers cite the NTSB case numbers they re
 ![LangChain](https://img.shields.io/badge/LangChain-1.x-1C3C3C)
 ![Chroma](https://img.shields.io/badge/Chroma-vector%20store-FF6F61)
 ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-20%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-25%20passing-brightgreen)
 
 ---
 
@@ -89,6 +89,8 @@ flowchart LR
 - 🧠 **Tool-routing agent** that chooses SQL, semantic search, or both, for each question
 - 📚 **RAG over ~9.7k investigation narratives** with NTSB-number citations
 - 🔒 **Defense-in-depth SQL safety**: single-`SELECT` guard, read-only connection, row limit
+- 🚦 **Quota protection**: a global rate limit and concurrency limit on `/ask`, capped tool outputs, a
+  tool-call budget and automatic retries, so a burst of questions can't exhaust the LLM provider's quota
 - ✅ **Pydantic validation** of all ingested records and API payloads
 - 🔍 **Transparent reasoning**: every response includes the tool calls the agent made
 - 🖥️ **Streamlit UI** with a tool-call trace and expandable accident cards for each cited case
@@ -153,6 +155,9 @@ curl -X POST http://127.0.0.1:8000/ask \
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | Any OpenAI-compatible endpoint |
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Model name |
 | `HF_DATASET` | `FuzzyLabs/ntsb-accident-extraction` | Leave empty to load local CSVs from `./data` |
+| `ASK_MAX_PER_MINUTE` | `3` | Questions per minute (all clients); extra requests get `429` with `Retry-After` |
+| `ASK_MAX_CONCURRENT` | `1` | Agent runs at once; others queue |
+| `ASK_QUEUE_TIMEOUT_S` | `90` | How long a queued question waits before a `503` |
 | `AGENT_API_URL` | `http://127.0.0.1:8000` | Where the Streamlit UI finds the API |
 
 ---
@@ -179,8 +184,8 @@ an answer.
 pytest
 ```
 
-The 20 unit tests cover the SQL write guard, record normalization and date parsing, NTSB-number
-extraction, answer cleanup, tool-trace extraction and the API endpoints.
+The 25 unit tests cover the SQL write guard, rate limiting, tool-output caps, record normalization, NTSB-number
+extraction, answer cleanup, the step-limit fallback, tool-trace extraction and the API endpoints.
 
 The agent was also checked by hand against a 15-question validation set. Expected answers were computed
 directly from the database. The set covers exact counts (SQL routing), narrative questions (RAG
@@ -196,6 +201,7 @@ app/
   config.py     settings (pydantic-settings, .env)
   models.py     Accident schema, column mapping, request/response models
   ingest.py     Hugging Face / CSV → SQLite + Chroma
+  ratelimit.py  sliding-window limiter protecting the LLM quota
   tools.py      sql_query and search_reports agent tools
   agent.py      ReAct agent, system prompt, citation extraction
   main.py       FastAPI app
